@@ -18,6 +18,27 @@ from techscout.logger import logger
 from techscout.settings import settings
 
 
+def _as_multidigraph(graph: nx.Graph) -> nx.MultiDiGraph:
+    """Converte grafos antigos, sem direção, para o formato atual.
+
+    A ordem das pontas é a que ficou gravada. Um grafo não-direcionado não guarda
+    quem era o sujeito, então parte dessas relações pode estar invertida.
+    """
+    if isinstance(graph, nx.MultiDiGraph):
+        return graph
+    if not graph.is_directed() and graph.number_of_edges():
+        logger.warning(
+            "Grafo não-direcionado (formato antigo): a direção das relações pode "
+            "estar invertida. Reexecute a ingestão para corrigir."
+        )
+    convertido = nx.MultiDiGraph()
+    convertido.add_nodes_from(graph.nodes(data=True))
+    for sujeito, objeto, dados in graph.edges(data=True):
+        relacao = dados.get("relation", "conectado_a")
+        convertido.add_edge(sujeito, objeto, key=relacao, **dados)
+    return convertido
+
+
 class GraphRAG:
     """Gerencia o grafo de conhecimento e operações relacionadas"""
     
@@ -28,7 +49,10 @@ class GraphRAG:
         Args:
             graph: Grafo NetworkX existente ou None para criar novo
         """
-        self.graph = graph if graph is not None else nx.Graph()
+        # Direcionado, com uma aresta por relação: a chave da aresta é a relação.
+        self.graph: nx.MultiDiGraph = (
+            _as_multidigraph(graph) if graph is not None else nx.MultiDiGraph()
+        )
         self.logger = logger
         self._embeddings: OpenAIEmbeddings | None = None
         self._node_index: Chroma | None = None
@@ -137,15 +161,17 @@ class GraphRAG:
                 )
                 return False
 
-            # O grafo é simples: reafirmar a mesma dupla sobrescreve a relação,
-            # mas as fontes se somam — dois artigos podem sustentar o mesmo fato.
+            # Relações diferentes entre o mesmo par coexistem. Reafirmar a mesma
+            # tripla só soma as fontes: dois artigos podem sustentar o mesmo fato.
             fontes: list[str] = []
-            if self.graph.has_edge(sujeito, objeto):
-                fontes = list(self.graph[sujeito][objeto].get("sources", []))
+            if self.graph.has_edge(sujeito, objeto, key=relacao):
+                fontes = list(self.graph[sujeito][objeto][relacao].get("sources", []))
             if fonte and fonte not in fontes:
                 fontes.append(fonte)
 
-            self.graph.add_edge(sujeito, objeto, relation=relacao, sources=fontes)
+            self.graph.add_edge(
+                sujeito, objeto, key=relacao, relation=relacao, sources=fontes
+            )
             self.logger.debug(f"Tripla adicionada: {sujeito} --[{relacao}]--> {objeto}")
             return True
         except Exception as e:
@@ -186,14 +212,32 @@ class GraphRAG:
         }
 
     def _expand(self, nos: set[str], expansion_depth: int) -> set[str]:
-        """Acrescenta vizinhos até `expansion_depth` graus de separação."""
+        """Acrescenta vizinhos até `expansion_depth` graus de separação.
+
+        Percorre as arestas nos dois sentidos: a direção diz quem fez o quê, não
+        o que é relevante para a pergunta.
+        """
         expandidos = set(nos)
         for _ in range(expansion_depth):
             vizinhos: set[str] = set()
             for node in expandidos:
-                vizinhos.update(self.graph.neighbors(node))
+                vizinhos.update(nx.all_neighbors(self.graph, node))
             expandidos.update(vizinhos)
         return expandidos
+
+    def _fatos(self, nos: set[str]) -> list[str]:
+        """Relações que tocam os nós, sempre no sentido sujeito --> objeto."""
+        # dict preserva a ordem e descarta a aresta alcançada pelas duas pontas.
+        fatos: dict[str, None] = {}
+        for node in nos:
+            arestas = [
+                *self.graph.out_edges(node, data=True),
+                *self.graph.in_edges(node, data=True),
+            ]
+            for sujeito, objeto, dados in arestas:
+                relacao = dados.get("relation", "conectado_a")
+                fatos[f"GRAFO: {sujeito} --[{relacao}]--> {objeto}"] = None
+        return list(fatos)
 
     def search(self, query: str, expansion_depth: int = 1) -> list[str]:
         """
@@ -206,23 +250,13 @@ class GraphRAG:
         Returns:
             Lista de fatos encontrados no formato "GRAFO: sujeito --[relacao]--> objeto"
         """
-        fatos = []
         if not [t for t in query.split() if len(t) > 2]:
             self.logger.warning("Nenhum termo significativo na query")
             return ["Nenhum termo significativo encontrado na pergunta."]
 
         nós_expandidos = self._expand(self._match_nodes(query), expansion_depth)
 
-        # Coleta relações
-        visto = set()
-        for node in nós_expandidos:
-            for vizinho, dados in self.graph[node].items():
-                relacao = dados.get('relation', 'conectado_a')
-                fato = f"GRAFO: {node} --[{relacao}]--> {vizinho}"
-                if fato not in visto:
-                    fatos.append(fato)
-                    visto.add(fato)
-        
+        fatos = self._fatos(nós_expandidos)
         if not fatos:
             return ["Nenhuma conexão encontrada no grafo para os termos pesquisados."]
         
@@ -263,32 +297,32 @@ class GraphRAG:
         # Um nó adjacente a dois deles é uma ponte — exatamente o que uma
         # pergunta relacional procura.
         def proximidade(node: str) -> int:
-            alcance = {node} | set(self.graph.neighbors(node))
+            alcance = {node} | set(nx.all_neighbors(self.graph, node))
             return len(alcance & diretos)
 
         proximidades = {node: proximidade(node) for node in expandidos}
 
-        pontuacao: dict[str, float] = {}
-        vistas: set[tuple[str, str]] = set()
-        for node in expandidos:
-            for vizinho, dados in self.graph[node].items():
-                aresta = (min(node, vizinho), max(node, vizinho))
-                if aresta in vistas:
-                    continue
-                vistas.add(aresta)
+        # Junta as fontes por par de entidades: um documento conta uma vez por
+        # par, mesmo que afirme várias relações entre as duas pontas.
+        fontes_do_par: dict[tuple[str, str], set[str]] = {}
+        for origem, destino, dados in self.graph.edges(data=True):
+            if origem in expandidos or destino in expandidos:
+                par = (min(origem, destino), max(origem, destino))
+                fontes_do_par.setdefault(par, set()).update(dados.get("sources", []))
 
-                # Produto, não soma: uma aresta só pontua alto quando as duas
-                # pontas se ancoram na pergunta. Assim um hub muito conectado
-                # deixa de arrastar para o topo tudo o que encosta nele.
-                a, b = aresta
-                peso = float(
-                    proximidades.get(a, proximidade(a))
-                    * proximidades.get(b, proximidade(b))
-                )
-                if peso <= 0:
-                    continue
-                for fonte in dados.get("sources", []):
-                    pontuacao[fonte] = pontuacao.get(fonte, 0.0) + peso
+        pontuacao: dict[str, float] = {}
+        for (a, b), fontes in fontes_do_par.items():
+            # Produto, não soma: um par só pontua alto quando as duas pontas se
+            # ancoram na pergunta. Assim um hub muito conectado deixa de
+            # arrastar para o topo tudo o que encosta nele.
+            peso = float(
+                proximidades.get(a, proximidade(a))
+                * proximidades.get(b, proximidade(b))
+            )
+            if peso <= 0:
+                continue
+            for fonte in fontes:
+                pontuacao[fonte] = pontuacao.get(fonte, 0.0) + peso
 
         # Desempate pelo id, para que o ranking seja determinístico.
         ordenados = sorted(pontuacao.items(), key=lambda par: (-par[1], par[0]))
@@ -326,23 +360,7 @@ class GraphRAG:
             if not top_nodes:
                 return self.search(query, expansion_depth=expansion_depth)
 
-            fatos = []
-            vistos = set()
-            nos_expandidos = set(top_nodes)
-            for _ in range(expansion_depth):
-                novos_nos = set()
-                for node in nos_expandidos:
-                    novos_nos.update(self.graph.neighbors(node))
-                nos_expandidos.update(novos_nos)
-
-            for node in nos_expandidos:
-                for vizinho, dados in self.graph[node].items():
-                    relacao = dados.get('relation', 'conectado_a')
-                    fato = f"GRAFO: {node} --[{relacao}]--> {vizinho}"
-                    if fato not in vistos:
-                        fatos.append(fato)
-                        vistos.add(fato)
-
+            fatos = self._fatos(self._expand(set(top_nodes), expansion_depth))
             if not fatos:
                 return ["Nenhuma conexão encontrada no grafo para os termos pesquisados."]
 
@@ -407,9 +425,9 @@ class GraphRAG:
             if load_path.exists():
                 with open(load_path, encoding="utf-8") as f:
                     data = json.load(f)
-                graph = json_graph.node_link_graph(
-                    data, directed=False, multigraph=False, edges="links"
-                )
+                # O próprio arquivo diz se é direcionado; o formato antigo é
+                # convertido no construtor.
+                graph = json_graph.node_link_graph(data, edges="links")
             else:
                 legacy_pkl_path = Path(
                     getattr(settings, "GRAPH_DATA_LEGACY_PKL_PATH", "")

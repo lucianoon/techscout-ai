@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Correção:** o grafo passa a ser um `MultiDiGraph`. A busca devolvia cada
+  relação nos dois sentidos ("Acme fundou Ana") e uma segunda relação entre o
+  mesmo par apagava a primeira. `data/graph_data.json` foi corrigido; grafos
+  antigos carregam com aviso e devem ser regerados pela ingestão.
 - Builds reproduzíveis: `uv.lock` passa a fixar todas as dependências. O CI
   instala com `uv sync --locked` e a imagem Docker usa o mesmo lockfile, então
   local, CI e produção resolvem exatamente as mesmas versões. As instruções de

@@ -26,7 +26,9 @@ def render_graph_interactive(grafo_nx):
             height="400px",
             width="100%",
             bgcolor="#0E1117",
-            font_color="white"
+            font_color="white",
+            # Com direção, o PyVis desenha setas e mantém arestas paralelas.
+            directed=grafo_nx.is_directed(),
         )
         net.from_nx(grafo_nx)
         net.toggle_physics(True)
