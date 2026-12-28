@@ -209,10 +209,10 @@ In order of importance to anyone evaluating this project:
    (`founded`, `invested_in`, `acquired`, …) at temperature 0, which buys
    consistency, not correctness. Wrong triples become wrong edges, and the
    graph cannot tell them apart.
-3. **The graph is simple and undirected.** Two relations between the same pair
-   of entities do not coexist: the second overwrites the first. `Ana
-   --[founded]-- Acme` followed by `Ana --[sold]-- Acme` leaves only `sold`. A
-   `MultiDiGraph` would fix it, at the cost of rewriting search.
+3. **Graphs built before the directed version lost direction.** The graph is now
+   a `MultiDiGraph`: it keeps subject and object, and allows several relations
+   between the same pair. Old files still load, with a warning, but may contain
+   inverted or overwritten relations; re-run ingestion.
 4. **Full reindexing.** When the node count diverges from the vector index,
    the index is rebuilt in full — fine at thousands of nodes, not at hundreds
    of thousands.

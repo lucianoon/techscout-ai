@@ -6,6 +6,8 @@ de degradação (sem chave), que é o que a CI consegue exercitar.
 """
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import networkx as nx
 import pytest
@@ -17,7 +19,7 @@ class TestAddTriple:
     def test_adiciona_tripla_valida(self, empty_graph: GraphRAG) -> None:
         assert empty_graph.add_triple("Ana", "fundou", "Acme") is True
         assert empty_graph.graph.number_of_edges() == 1
-        assert empty_graph.graph["Ana"]["Acme"]["relation"] == "fundou"
+        assert empty_graph.graph["Ana"]["Acme"]["fundou"]["relation"] == "fundou"
 
     @pytest.mark.parametrize(
         ("sujeito", "relacao", "objeto"),
@@ -35,14 +37,109 @@ class TestAddTriple:
         assert empty_graph.add_triple(sujeito, relacao, objeto) is False
         assert empty_graph.graph.number_of_edges() == 0
 
-    def test_relacao_mais_recente_sobrescreve(self, empty_graph: GraphRAG) -> None:
-        # O grafo é simples (não-multigrafo): a segunda aresta substitui a
-        # primeira em vez de coexistir. Documentar isso evita a suposição de
-        # que múltiplas relações entre o mesmo par são preservadas.
+    def test_relacoes_diferentes_coexistem(self, empty_graph: GraphRAG) -> None:
         empty_graph.add_triple("Ana", "fundou", "Acme")
         empty_graph.add_triple("Ana", "vendeu", "Acme")
+        assert set(empty_graph.graph["Ana"]["Acme"]) == {"fundou", "vendeu"}
+
+    def test_mesma_tripla_nao_duplica(self, empty_graph: GraphRAG) -> None:
+        empty_graph.add_triple("Ana", "fundou", "Acme")
+        empty_graph.add_triple("Ana", "fundou", "Acme")
         assert empty_graph.graph.number_of_edges() == 1
-        assert empty_graph.graph["Ana"]["Acme"]["relation"] == "vendeu"
+
+
+class TestDirecao:
+    @pytest.mark.parametrize("termo", ["Torres", "Nuvem"])
+    def test_busca_por_qualquer_ponta_mantem_o_sujeito(
+        self, empty_graph: GraphRAG, termo: str
+    ) -> None:
+        empty_graph.add_triple("Ana Torres", "fundou", "Nuvem Labs")
+        assert empty_graph.search(termo) == [
+            "GRAFO: Ana Torres --[fundou]--> Nuvem Labs"
+        ]
+
+    def test_relacoes_opostas_nao_se_misturam(self, empty_graph: GraphRAG) -> None:
+        empty_graph.add_triple("Ana", "fundou", "Acme")
+        empty_graph.add_triple("Acme", "demitiu", "Ana")
+        assert set(empty_graph.search("Acme")) == {
+            "GRAFO: Ana --[fundou]--> Acme",
+            "GRAFO: Acme --[demitiu]--> Ana",
+        }
+
+    def test_busca_semantica_mantem_o_sujeito(
+        self, empty_graph: GraphRAG, monkeypatch
+    ) -> None:
+        empty_graph.add_triple("Ana Torres", "fundou", "Nuvem Labs")
+        indice = SimpleNamespace(
+            _collection=SimpleNamespace(count=lambda: 2),
+            similarity_search=lambda *_, **__: [
+                SimpleNamespace(page_content="Nuvem Labs")
+            ],
+        )
+        monkeypatch.setattr(empty_graph, "_get_node_index", lambda: indice)
+        assert empty_graph.semantic_search("nuvem") == [
+            "GRAFO: Ana Torres --[fundou]--> Nuvem Labs"
+        ]
+
+    def test_roundtrip_preserva_direcao_e_paralelas(
+        self, empty_graph: GraphRAG, tmp_path
+    ) -> None:
+        # "Acme" entra primeiro: era o caso em que o grafo sem direção invertia.
+        empty_graph.add_triple("Acme", "adquiriu", "Beta")
+        empty_graph.add_triple("Ana", "fundou", "Acme")
+        empty_graph.add_triple("Ana", "vendeu", "Acme")
+        destino = tmp_path / "g.json"
+        empty_graph.save(str(destino))
+        carregado = GraphRAG.load(str(destino))
+        assert carregado is not None
+        assert set(carregado.graph.edges(keys=True)) == {
+            ("Acme", "Beta", "adquiriu"),
+            ("Ana", "Acme", "fundou"),
+            ("Ana", "Acme", "vendeu"),
+        }
+
+    def test_formato_antigo_e_convertido(self, tmp_path) -> None:
+        antigo = tmp_path / "g.json"
+        antigo.write_text(
+            json.dumps(
+                {
+                    "directed": False,
+                    "multigraph": False,
+                    "graph": {},
+                    "nodes": [{"id": "Ana"}, {"id": "Acme"}],
+                    "links": [
+                        {"relation": "fundou", "source": "Ana", "target": "Acme"}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        carregado = GraphRAG.load(str(antigo))
+        assert carregado is not None
+        # Uma aresta só: converter não pode criar a relação inversa.
+        assert list(carregado.graph.edges(keys=True)) == [("Ana", "Acme", "fundou")]
+
+    def test_desenho_mostra_setas_e_relacoes_paralelas(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from techscout.ui.visualization import render_graph_interactive
+
+        monkeypatch.chdir(tmp_path)  # o PyVis grava a pasta lib/ no diretório atual
+        grafo = nx.MultiDiGraph()
+        grafo.add_edge("Ana", "Acme", title="fundou")
+        grafo.add_edge("Ana", "Acme", title="vendeu")
+        html = render_graph_interactive(grafo)
+        assert '"arrows": "to"' in html
+        assert "fundou" in html and "vendeu" in html
+
+    def test_grafo_versionado_segue_as_noticias(self) -> None:
+        caminho = Path(__file__).resolve().parents[1] / "data" / "graph_data.json"
+        grafo = GraphRAG.load(str(caminho))
+        assert grafo is not None
+        arestas = set(grafo.graph.edges(keys=True))
+        assert ("Pedro Santos", "Nebula AI", "consultor_de") in arestas
+        assert ("Horizon Ventures", "Nebula AI", "liderou") in arestas
+        assert grafo.graph.number_of_edges() == 6
 
 
 class TestAddTriples:
@@ -145,7 +242,7 @@ class TestPersistence:
         carregado = GraphRAG.load(str(destino))
         assert carregado is not None
         assert carregado.get_stats() == sample_graph.get_stats()
-        assert carregado.graph["Ana Torres"]["Nuvem Labs"]["relation"] == "fundou"
+        assert carregado.graph.has_edge("Ana Torres", "Nuvem Labs", key="fundou")
 
     def test_salva_em_json_e_nao_pickle(self, sample_graph: GraphRAG, tmp_path) -> None:
         # O formato precisa ser JSON legível: carregar grafo via pickle é

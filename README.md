@@ -219,10 +219,10 @@ Em ordem de importância para quem for avaliar o projeto:
    vocabulário fechado (`fundou`, `investiu_em`, `adquiriu`, …) e temperatura
    0, o que dá consistência, não correção. Triplas erradas viram arestas
    erradas, e o grafo não sabe distingui-las.
-3. **O grafo é simples e não-direcionado.** Duas relações entre o mesmo par de
-   entidades não coexistem: a segunda sobrescreve a primeira. `Ana --[fundou]--
-   Acme` seguido de `Ana --[vendeu]-- Acme` deixa apenas `vendeu`. Um
-   `MultiDiGraph` resolveria, ao custo de reescrever a busca.
+3. **Grafos gerados antes da versão direcionada perderam a direção.** O grafo
+   hoje é um `MultiDiGraph`: preserva sujeito e objeto e aceita várias relações
+   entre o mesmo par. Arquivos antigos ainda carregam, com aviso, mas podem ter
+   relações invertidas ou sobrescritas; reexecute a ingestão.
 4. **Reindexação integral.** Quando a contagem de nós diverge do índice
    vetorial, ele é reconstruído por inteiro — aceitável em milhares de nós,
    não em centenas de milhares.

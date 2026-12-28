@@ -150,18 +150,18 @@ class TestProveniencia:
         g = GraphRAG()
         g.add_triple("Ana", "fundou", "Acme", fonte="d1")
         g.add_triple("Ana", "fundou", "Acme", fonte="d2")
-        assert g.graph["Ana"]["Acme"]["sources"] == ["d1", "d2"]
+        assert g.graph["Ana"]["Acme"]["fundou"]["sources"] == ["d1", "d2"]
 
     def test_fonte_nao_duplica(self) -> None:
         g = GraphRAG()
         g.add_triple("Ana", "fundou", "Acme", fonte="d1")
         g.add_triple("Ana", "fundou", "Acme", fonte="d1")
-        assert g.graph["Ana"]["Acme"]["sources"] == ["d1"]
+        assert g.graph["Ana"]["Acme"]["fundou"]["sources"] == ["d1"]
 
     def test_tripla_sem_fonte(self) -> None:
         g = GraphRAG()
         g.add_triple("Ana", "fundou", "Acme")
-        assert g.graph["Ana"]["Acme"]["sources"] == []
+        assert g.graph["Ana"]["Acme"]["fundou"]["sources"] == []
 
     def test_proveniencia_sobrevive_ao_roundtrip(self, tmp_path) -> None:
         g = GraphRAG()
@@ -171,7 +171,7 @@ class TestProveniencia:
 
         carregado = GraphRAG.load(str(destino))
         assert carregado is not None
-        assert carregado.graph["Ana"]["Acme"]["sources"] == ["d1"]
+        assert carregado.graph["Ana"]["Acme"]["fundou"]["sources"] == ["d1"]
 
 
 class TestHybrid:

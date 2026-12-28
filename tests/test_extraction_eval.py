@@ -170,7 +170,7 @@ class TestGrafoExtraido:
         grafo = grafo_extraido(
             {"d1": [{"sujeito": "Ana", "relacao": "fundou", "objeto": "Acme"}]}
         )
-        assert grafo.graph["Ana"]["Acme"]["sources"] == ["d1"]
+        assert grafo.graph["Ana"]["Acme"]["fundou"]["sources"] == ["d1"]
 
     def test_ignora_triplas_invalidas(self) -> None:
         grafo = grafo_extraido(

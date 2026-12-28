@@ -37,7 +37,7 @@ Sem chave de API e sem rede: todos os três recuperadores são determinísticos.
 | Commit base | `9b772ac` |
 | Python | 3.11 |
 | Corpus | `corpus_v1` — 15 documentos |
-| Grafo | `triples_v1` — 13 nós, 15 arestas, densidade 0,192 |
+| Grafo | `triples_v1` — 13 nós, 15 arestas, densidade 0,192 (0,096 como grafo direcionado) |
 | Dataset | `relational_v1` — 15 perguntas rotuladas |
 | Comando | `python -m techscout.evaluation -k 5` |
 
@@ -165,7 +165,8 @@ adaptar, e exigir nome próprio como sujeito e objeto.
 
 **Revocação por par de 1,000**: o modelo passou a encontrar *todas* as
 conexões do gabarito. Todo o erro residual é de rótulo ou de direção — e como
-o grafo é não-direcionado, direção não afeta a recuperação.
+a recuperação percorre as arestas nos dois sentidos, direção não afeta o
+ranking. Ela afeta o fato mostrado ao modelo, que sai com o sujeito trocado.
 
 Os erros que sobraram são quase todos inversões:
 
@@ -221,9 +222,10 @@ Somam-se às da Parte 1:
    aqui.
 3. **Um modelo, uma execução.** Só `gpt-3.5-turbo`, temperatura 0. Sem
    variância medida e sem comparação entre modelos.
-4. **A direção da relação não é avaliada de fato.** O grafo é não-direcionado,
-   então inversões passam sem punição na recuperação — mas seriam erros graves
-   num grafo direcionado.
+4. **A direção da relação não é avaliada na recuperação.** O grafo é
+   direcionado, mas o ranking percorre as arestas nos dois sentidos: uma
+   inversão na extração não baixa o Recall, embora produza um fato errado. Só o
+   F1 estrito a pune.
 
 ## O que tornaria tudo isso conclusivo
 

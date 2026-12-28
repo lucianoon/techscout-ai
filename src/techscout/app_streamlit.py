@@ -67,10 +67,10 @@ def _render_graph(contexto_grafo: str) -> None:
         return
 
     visiveis = set(list(nodes)[:_MAX_NODES])
-    subgrafo = nx.Graph()
+    subgrafo = nx.MultiDiGraph()
     for origem, destino, relacao in edges[:_MAX_EDGES]:
         if origem in visiveis and destino in visiveis:
-            subgrafo.add_edge(origem, destino, relation=relacao)
+            subgrafo.add_edge(origem, destino, relation=relacao, title=relacao)
 
     with st.spinner("Renderizando grafo..."):
         display_graph(subgrafo)
